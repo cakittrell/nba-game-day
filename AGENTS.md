@@ -28,3 +28,8 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+- AWS calls go through the Lovable connector gateway from src/lib/aws.server.ts only; why: credentials stay server-side.
+- Dashboard reads DynamoDB table from env DDB_GAME_TABLE (default nba_game_state); item shape documented on /architecture; why: matches the proposal's processor Lambda.
+- Replay mode is a pure seeded simulation in src/lib/replay.ts; why: demoable without live feeds or AWS.

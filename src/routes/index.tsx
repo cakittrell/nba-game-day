@@ -3,8 +3,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pause, Play as PlayIcon, RotateCcw, Bell, Radio, Database } from "lucide-react";
 import { SiteHeader } from "@/components/nba/SiteHeader";
+import { Button } from "@/components/ui/button";
 import { REPLAY_GAMES, TOTAL_SECONDS, replayState } from "@/lib/replay";
-import { getLiveGames } from "@/lib/games.functions";
+import { DEFAULT_SOURCE, liveGamesOptions, liveAlertsOptions, type LiveGameState } from "@/lib/live-api";
 import type { Alert, GameState } from "@/lib/game-types";
 
 export const Route = createFileRoute("/")({
@@ -24,7 +25,7 @@ export const Route = createFileRoute("/")({
 const SPEEDS = [1, 10, 30, 60] as const;
 
 function Dashboard() {
-  const [source, setSource] = useState<"replay" | "aws">("replay");
+  const [source, setSource] = useState<"replay" | "aws">(DEFAULT_SOURCE);
   const [elapsed, setElapsed] = useState(0);
   const [running, setRunning] = useState(true);
   const [speed, setSpeed] = useState<number>(30);
@@ -37,18 +38,17 @@ function Dashboard() {
   }, [running, speed, source]);
 
   const live = useQuery({
-    queryKey: ["live-games"],
-    queryFn: () => getLiveGames(),
+    ...liveGamesOptions,
     enabled: source === "aws",
-    refetchInterval: 5000,
   });
+  const liveAlerts = useQuery({ ...liveAlertsOptions, enabled: source === "aws" });
 
   const replay = useMemo(
     () => REPLAY_GAMES.map((_, i) => replayState(i, elapsed)),
     [elapsed],
   );
 
-  const games: GameState[] = source === "replay" ? replay.map((r) => r.game) : (live.data?.games ?? []);
+  const games: (GameState | LiveGameState)[] = source === "replay" ? replay.map((r) => r.game) : (live.data ?? []);
   const alerts: Alert[] = source === "replay" ? replay.flatMap((r) => r.alerts).slice(0, 12) : [];
   const game = games[Math.min(selected, Math.max(0, games.length - 1))];
 
@@ -62,12 +62,12 @@ function Dashboard() {
             <h1 className="font-display text-4xl font-bold uppercase md:text-5xl">Tonight's Games</h1>
           </div>
           <div className="inline-flex rounded-lg border border-border bg-card p-1 text-sm">
-            <button onClick={() => setSource("replay")} className={`flex items-center gap-2 rounded-md px-3 py-1.5 ${source === "replay" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>
+            <Button variant="ghost" onClick={() => setSource("replay")} className={`flex items-center gap-2 rounded-md px-3 py-1.5 ${source === "replay" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>
               <RotateCcw className="size-4" /> Replay mode
-            </button>
-            <button onClick={() => setSource("aws")} className={`flex items-center gap-2 rounded-md px-3 py-1.5 ${source === "aws" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>
+            </Button>
+            <Button variant="ghost" onClick={() => setSource("aws")} className={`flex items-center gap-2 rounded-md px-3 py-1.5 ${source === "aws" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}>
               <Database className="size-4" /> AWS live (DynamoDB)
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -88,14 +88,13 @@ function Dashboard() {
           </div>
         )}
 
-        {source === "aws" && (live.isLoading || live.data?.error || games.length === 0) && (
-          <div className="mb-6 rounded-lg border border-border bg-card p-5 text-sm">
-            {live.isLoading ? "Reading game state from DynamoDB…" :
-              live.data?.error === "not_connected" ? (
-                <p><strong>AWS isn't connected yet.</strong> Connect your AWS account to read the <code className="text-accent">nba_game_state</code> table your stream-processor Lambda writes. Replay mode works in the meantime.</p>
-              ) : live.data?.error ? <p>Couldn't read from AWS: {live.data.error}</p> : <p>No games in DynamoDB yet. Start your poller or replay Lambda to fill the table.</p>}
+        {source === "aws" && (live.isError || liveAlerts.isError) && (
+          <div role="alert" className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            Couldn't reach the AWS {live.isError && liveAlerts.isError ? "games and alerts" : live.isError ? "games" : "alerts"} API. Retrying automatically.
           </div>
         )}
+        {source === "aws" && live.isLoading && <p className="mb-6 text-sm text-muted-foreground">Reading game state from DynamoDB…</p>}
+        {source === "aws" && live.isSuccess && games.length === 0 && <p className="mb-6 text-sm text-muted-foreground">No games streaming yet. Start a replay.</p>}
 
         <div className="grid gap-4 md:grid-cols-3">
           {games.map((g, i) => (
@@ -110,9 +109,9 @@ function Dashboard() {
           ))}
         </div>
 
-        {game && (
+        {(game || source === "aws") && (
           <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-            <section className="rounded-xl border border-border bg-card">
+            {game ? <section className="rounded-xl border border-border bg-card">
               <div className="flex items-center justify-between border-b border-border p-4">
                 <h2 className="font-display text-xl font-semibold uppercase">{game.away.abbr} @ {game.home.abbr} — Play-by-play</h2>
                 <span className="font-display text-2xl tabular-nums">{game.away.score}–{game.home.score}</span>
@@ -127,7 +126,7 @@ function Dashboard() {
                   </li>
                 ))}
               </ul>
-            </section>
+            </section> : <div />}
             <section className="rounded-xl border border-border bg-card">
               <div className="flex items-center gap-2 border-b border-border p-4">
                 <Bell className="size-4 text-accent" />
@@ -135,7 +134,14 @@ function Dashboard() {
                 <span className="ml-auto text-xs text-muted-foreground">via SNS</span>
               </div>
               <ul className="space-y-2 p-4">
-                {alerts.length === 0 && <li className="text-sm text-muted-foreground">No alerts yet.</li>}
+                {source === "aws" && liveAlerts.isLoading && <li className="text-sm text-muted-foreground">Reading alerts…</li>}
+                {(source === "replay" ? alerts.length === 0 : liveAlerts.isSuccess && liveAlerts.data.length === 0) && <li className="text-sm text-muted-foreground">No alerts yet.</li>}
+                {source === "aws" && liveAlerts.data?.map((a) => (
+                  <li key={a.alertId} className="rounded-lg bg-secondary p-3 text-sm">
+                    <div className="text-xs font-semibold text-accent">{a.label}</div>
+                    {a.message}
+                  </li>
+                ))}
                 {alerts.map((a) => (
                   <li key={a.id} className="rounded-lg bg-secondary p-3 text-sm">
                     <div className="text-xs font-semibold text-accent">{a.kind.replace("_", " ")} · {a.at}</div>
@@ -151,8 +157,9 @@ function Dashboard() {
   );
 }
 
-function StatusPill({ g }: { g: GameState }) {
+function StatusPill({ g }: { g: Pick<GameState, "status"> }) {
   if (g.status === "FINAL") return <span className="rounded bg-secondary px-2 py-0.5 font-semibold">FINAL</span>;
+  if (g.status === "SCHEDULED") return <span className="rounded bg-secondary px-2 py-0.5 font-semibold">SCHEDULED</span>;
   return <span className="flex items-center gap-1.5 rounded bg-live/20 px-2 py-0.5 font-semibold text-live"><Radio className="size-3" /> LIVE</span>;
 }
 
